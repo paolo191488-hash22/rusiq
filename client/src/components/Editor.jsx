@@ -37,11 +37,15 @@ export default function Editor({ project, onBack }) {
   const wsRef = useRef(null);
   const saveTimeoutRef = useRef(null);
 
-  // Open first file on mount
+  // Open first file on mount (only once)
+  const mountedRef = useRef(false);
   useEffect(() => {
-    const firstFile = findFirstFile(files);
-    if (firstFile) openFile(firstFile);
-  }, []);
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      const firstFile = findFirstFile(files);
+      if (firstFile) openFile(firstFile);
+    }
+  }, [openFile]);
 
   function findFirstFile(nodes) {
     for (const node of nodes) {
@@ -54,7 +58,7 @@ export default function Editor({ project, onBack }) {
     return null;
   }
 
-  async function openFile(filepath) {
+  const openFile = useCallback(async (filepath) => {
     if (fileContents[filepath] !== undefined) {
       setActiveFile(filepath);
       return;
@@ -67,7 +71,7 @@ export default function Editor({ project, onBack }) {
     } catch (e) {
       console.error('Failed to open file', e);
     }
-  }
+  }, [fileContents, project.id]);
 
   async function saveFile(filepath, content) {
     setSaving(true);

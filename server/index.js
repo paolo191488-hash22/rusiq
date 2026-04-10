@@ -418,7 +418,7 @@ app.post('/api/projects/:id/run', (req, res) => {
     const { cmd, args } = getRunner(meta.runner || meta.language, runFile);
 
     execFile(cmd, args, { cwd: projectDir, timeout: 10000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
-      const timedOut = err && err.killed && err.signal === 'SIGTERM';
+      const timedOut = err && err.killed && (err.signal === 'SIGTERM' || err.signal === 'SIGKILL');
       res.json({
         stdout: stdout || '',
         stderr: stderr || '',
