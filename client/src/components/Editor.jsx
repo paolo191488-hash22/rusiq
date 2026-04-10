@@ -97,11 +97,11 @@ export default function Editor({ project, onBack }) {
     }, 1000);
   }
 
-  async function handleSave() {
+  const handleSave = useCallback(async () => {
     if (!activeFile) return;
     clearTimeout(saveTimeoutRef.current);
     await saveFile(activeFile, fileContents[activeFile]);
-  }
+  }, [activeFile, fileContents]);
 
   async function handleRun() {
     if (running) {
@@ -205,7 +205,7 @@ export default function Editor({ project, onBack }) {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [activeFile, fileContents]);
+  }, [handleSave]);
 
   const isHTML = activeFile && (activeFile.endsWith('.html') || activeFile.endsWith('.htm'));
 

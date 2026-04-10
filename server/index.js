@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
 const { v4: uuidv4 } = require('uuid');
+const rateLimit = require('express-rate-limit');
 
 const app = express();
 const server = http.createServer(app);
@@ -22,6 +23,40 @@ const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
+
+// ─────────────────────────── RATE LIMITING ────────────────────────────────
+
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute window
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests, please try again later.' }
+});
+
+const runLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20, // stricter limit for code execution
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many run requests, please try again later.' }
+});
+
+app.use('/api/', apiLimiter);
+app.use('/api/projects', (req, res, next) => {
+  if (req.method === 'POST' && req.path.endsWith('/run')) return runLimiter(req, res, next);
+  next();
+});
+
+// Validate project ID is a UUID to prevent path traversal via the :id param
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function validateProjectId(req, res, next) {
+  if (req.params.id && !UUID_RE.test(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+  next();
+}
+app.param('id', validateProjectId);
 
 // Serve client build in production
 const clientBuild = path.join(__dirname, '..', 'client', 'dist');
@@ -287,8 +322,8 @@ app.get('/api/projects/:id/files', (req, res) => {
     if (!filepath) return res.status(400).json({ error: 'filepath query required' });
 
     const projectDir = path.join(PROJECTS_DIR, req.params.id);
-    const safePath = path.join(projectDir, sanitizePath(filepath));
-    if (!safePath.startsWith(projectDir)) return res.status(403).json({ error: 'Forbidden' });
+    const safePath = safeResolve(projectDir, filepath);
+    if (!safePath) return res.status(403).json({ error: 'Forbidden' });
     if (!fs.existsSync(safePath)) return res.status(404).json({ error: 'Not found' });
 
     const content = fs.readFileSync(safePath, 'utf8');
@@ -305,8 +340,8 @@ app.put('/api/projects/:id/files', (req, res) => {
     if (!filepath) return res.status(400).json({ error: 'filepath required' });
 
     const projectDir = path.join(PROJECTS_DIR, req.params.id);
-    const safePath = path.join(projectDir, sanitizePath(filepath));
-    if (!safePath.startsWith(projectDir)) return res.status(403).json({ error: 'Forbidden' });
+    const safePath = safeResolve(projectDir, filepath);
+    if (!safePath) return res.status(403).json({ error: 'Forbidden' });
 
     fs.mkdirSync(path.dirname(safePath), { recursive: true });
     fs.writeFileSync(safePath, content || '');
@@ -332,8 +367,8 @@ app.post('/api/projects/:id/files', (req, res) => {
     if (!filepath) return res.status(400).json({ error: 'filepath required' });
 
     const projectDir = path.join(PROJECTS_DIR, req.params.id);
-    const safePath = path.join(projectDir, sanitizePath(filepath));
-    if (!safePath.startsWith(projectDir)) return res.status(403).json({ error: 'Forbidden' });
+    const safePath = safeResolve(projectDir, filepath);
+    if (!safePath) return res.status(403).json({ error: 'Forbidden' });
     if (fs.existsSync(safePath)) return res.status(409).json({ error: 'File already exists' });
 
     fs.mkdirSync(path.dirname(safePath), { recursive: true });
@@ -351,8 +386,8 @@ app.delete('/api/projects/:id/files', (req, res) => {
     if (!filepath) return res.status(400).json({ error: 'filepath required' });
 
     const projectDir = path.join(PROJECTS_DIR, req.params.id);
-    const safePath = path.join(projectDir, sanitizePath(filepath));
-    if (!safePath.startsWith(projectDir)) return res.status(403).json({ error: 'Forbidden' });
+    const safePath = safeResolve(projectDir, filepath);
+    if (!safePath) return res.status(403).json({ error: 'Forbidden' });
     if (!fs.existsSync(safePath)) return res.status(404).json({ error: 'Not found' });
 
     fs.rmSync(safePath, { recursive: true });
@@ -376,18 +411,19 @@ app.post('/api/projects/:id/run', (req, res) => {
     const runFile = filename || getDefaultFile(meta, projectDir);
     if (!runFile) return res.status(400).json({ error: 'No runnable file found' });
 
-    const safePath = path.join(projectDir, sanitizePath(runFile));
-    if (!safePath.startsWith(projectDir)) return res.status(403).json({ error: 'Forbidden' });
+    const safePath = safeResolve(projectDir, runFile);
+    if (!safePath) return res.status(403).json({ error: 'Forbidden' });
     if (!fs.existsSync(safePath)) return res.status(404).json({ error: 'File not found' });
 
     const { cmd, args } = getRunner(meta.runner || meta.language, runFile);
 
     execFile(cmd, args, { cwd: projectDir, timeout: 10000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+      const timedOut = err && err.killed && err.signal === 'SIGTERM';
       res.json({
         stdout: stdout || '',
         stderr: stderr || '',
-        exitCode: err ? (err.code || 1) : 0,
-        error: err && err.code !== 'ERR_CHILD_PROCESS_TIMEOUT' ? null : (err ? 'Timeout: execution exceeded 10 seconds' : null)
+        exitCode: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+        error: timedOut ? 'Timeout: execution exceeded 10 seconds' : null
       });
     });
   } catch (err) {
@@ -422,8 +458,8 @@ wss.on('connection', (ws) => {
           return;
         }
 
-        const safePath = path.join(projectDir, sanitizePath(runFile));
-        if (!safePath.startsWith(projectDir)) {
+        const safePath = safeResolve(projectDir, runFile);
+        if (!safePath) {
           ws.send(JSON.stringify({ type: 'error', data: 'Forbidden' }));
           return;
         }
@@ -469,10 +505,19 @@ wss.on('connection', (ws) => {
 
 // ─────────────────────────── HELPERS ──────────────────────────────────────
 
-function sanitizePath(p) {
-  // Prevent path traversal
-  const normalized = path.normalize(p).replace(/^(\.\.[/\\])+/, '');
-  return normalized;
+/**
+ * Resolve a user-supplied relative path within a base directory.
+ * Returns the absolute path, or null if the path would escape the base.
+ */
+function safeResolve(baseDir, userPath) {
+  // path.resolve with a base dir and a relative path, handling all edge cases
+  const resolved = path.resolve(baseDir, userPath);
+  // Ensure the resolved path is strictly within baseDir
+  const base = path.resolve(baseDir);
+  if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+    return null;
+  }
+  return resolved;
 }
 
 function getFileTree(dir, base = '') {

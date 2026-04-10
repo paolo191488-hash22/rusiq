@@ -204,7 +204,7 @@ export default function Dashboard({ onOpenProject }) {
       {showNew && (
         <NewProjectModal
           onClose={() => setShowNew(false)}
-          onCreated={project => { setShowNew(false); onOpenProject({ ...project, files: [] }); loadProjects(); }}
+          onCreated={project => { setShowNew(false); onOpenProject(project); loadProjects(); }}
         />
       )}
     </div>
